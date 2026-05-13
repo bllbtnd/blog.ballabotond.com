@@ -28,8 +28,10 @@ async function handleRequest(request, env) {
   if (path.startsWith('/admin')) {
     const authError = checkAuth(request);
     if (authError) return authError;
-    if (method === 'GET' && path === '/admin')        return adminDashboard(env);
-    if (method === 'GET' && path === '/admin/logout') return handleLogout();
+    if (method === 'GET'  && path === '/admin')                   return adminDashboard(env);
+    if (method === 'GET'  && path === '/admin/new')               return editorPage(null, env);
+    if (method === 'GET'  && path.startsWith('/admin/edit/'))     return editorPage(path.replace('/admin/edit/', ''), env);
+    if (method === 'GET'  && path === '/admin/logout')            return handleLogout();
   }
 
   return errorPage(404, 'Not Found', 'The page you requested does not exist.');
@@ -263,6 +265,90 @@ ${siteHeader()}
 </article>
 ${navLinks}
 ${siteFooter()}
+</body>
+</html>`;
+
+  return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Admin: Editor ─────────────────────────────────────────────────────────────
+
+async function editorPage(id, env) {
+  let post = null;
+  if (id) {
+    try {
+      post = await env.DB.prepare(`SELECT * FROM posts WHERE id = ?`).bind(id).first();
+      if (!post) return errorPage(404, 'Post Not Found', 'This post does not exist.');
+    } catch (e) {
+      return errorPage(500, 'Database Error', e.message);
+    }
+  }
+
+  const isEdit = !!post;
+  const pageTitle = isEdit ? `Edit: ${post.title}` : 'New Post';
+
+  const deleteBtn = isEdit ? html`
+    <form id="delete-form" method="POST" action="/admin/delete/${post.id}" style="margin-left:auto;">
+      <button type="submit" class="btn btn-danger">Delete Post</button>
+    </form>` : '';
+
+  const trixExtra = html`
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/trix@1.3.1/dist/trix.css">
+  <script src="https://cdn.jsdelivr.net/npm/trix@1.3.1/dist/trix.js"></script>`;
+
+  const page = html`
+${baseHead(pageTitle + ' — Admin', { extra: trixExtra })}
+<div class="admin-layout">
+  ${adminHeader()}
+  <div class="editor-layout">
+    <div class="editor-panel">
+      <form method="POST" action="/admin/save" id="post-form">
+        ${isEdit ? `<input type="hidden" name="id" value="${post.id}">` : ''}
+        <input type="text" name="title" id="title" class="input-title" placeholder="Post title"
+          value="${isEdit ? escapeHtml(post.title) : ''}" autocomplete="off" required>
+        <input type="text" name="subtitle" id="subtitle" class="input-subtitle" placeholder="Subtitle (optional)"
+          value="${isEdit && post.subtitle ? escapeHtml(post.subtitle) : ''}" autocomplete="off">
+        <div class="fields-row">
+          <div class="field-group">
+            <label class="field-label" for="tags">Tags (comma-separated)</label>
+            <input type="text" name="tags" id="tags" class="input-tags" placeholder="AGI, Technology, Philosophy"
+              value="${isEdit && post.tags ? escapeHtml(post.tags) : ''}" autocomplete="off">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="lang">Language</label>
+            <select name="lang" id="lang">
+              <option value="en" ${(!isEdit || post.lang === 'en') ? 'selected' : ''}>English</option>
+              <option value="hu" ${(isEdit && post.lang === 'hu') ? 'selected' : ''}>Hungarian</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Content</label>
+          <input id="post-body" type="hidden" name="body_html" value="${isEdit ? escapeHtml(post.body_html || '') : ''}">
+          <trix-editor input="post-body" placeholder="Begin writing…"></trix-editor>
+        </div>
+        <div class="editor-actions">
+          <button type="submit" name="status" value="draft" class="btn">Save Draft</button>
+          <button type="submit" name="status" value="published" class="btn btn-rust">Publish</button>
+          ${deleteBtn}
+        </div>
+      </form>
+    </div>
+    <div class="preview-panel">
+      <div class="preview-label">Live Preview</div>
+      <div class="post-tags" id="preview-tags" style="margin-bottom:12px;"></div>
+      <div class="preview-title" id="preview-title">${isEdit ? escapeHtml(post.title) : 'Untitled'}</div>
+      <div class="preview-subtitle" id="preview-subtitle" ${!isEdit || !post.subtitle ? 'style="display:none"' : ''}>${isEdit && post.subtitle ? escapeHtml(post.subtitle) : ''}</div>
+      <div class="preview-body" id="preview-body">${isEdit ? post.body_html : ''}</div>
+    </div>
+  </div>
+</div>
+<script src="/static/editor.js"></script>
+<script>
+  window.addEventListener('trix-initialize', function() {
+    ${isEdit && post.body_html ? `document.querySelector('trix-editor').editor.loadHTML(${JSON.stringify(post.body_html)});` : ''}
+  });
+</script>
 </body>
 </html>`;
 
