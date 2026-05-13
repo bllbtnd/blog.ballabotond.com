@@ -17,15 +17,19 @@ async function handleRequest(request, env) {
   if (method === 'GET'  && path === '/admin/login') return loginPage(false);
   if (method === 'POST' && path === '/admin/login') return handleLogin(request, env);
 
-  // Public routes (stub)
-  if (method === 'GET' && path === '/') return errorPage(200, 'Coming Soon', 'Blog launching soon.');
+  // Public routes
+  if (method === 'GET' && path === '/') return homePage(env);
+  if (method === 'GET' && path.startsWith('/')) {
+    const slug = path.slice(1);
+    if (!slug.startsWith('admin')) return postPage(slug, env);
+  }
 
   // Admin routes (protected)
   if (path.startsWith('/admin')) {
     const authError = checkAuth(request);
     if (authError) return authError;
-    if (method === 'GET' && path === '/admin')         return errorPage(200, 'Admin', 'Dashboard coming soon.');
-    if (method === 'GET' && path === '/admin/logout')  return handleLogout();
+    if (method === 'GET' && path === '/admin')        return errorPage(200, 'Admin', 'Dashboard coming soon.');
+    if (method === 'GET' && path === '/admin/logout') return handleLogout();
   }
 
   return errorPage(404, 'Not Found', 'The page you requested does not exist.');
@@ -68,6 +72,42 @@ function handleLogout() {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function formatDate(dt) {
+  if (!dt) return '';
+  const d = new Date(dt);
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase();
+}
+
+function stripHtml(html) {
+  return (html || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function excerpt(html, maxLen = 160) {
+  const text = stripHtml(html);
+  if (text.length <= maxLen) return text;
+  return text.slice(0, text.lastIndexOf(' ', maxLen)) + '…';
+}
+
+function calcReadTime(html) {
+  const words = stripHtml(html).split(/\s+/).filter(Boolean).length;
+  return Math.max(1, Math.ceil(words / 200));
+}
+
+function slugify(title) {
+  return title.toLowerCase()
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function renderTags(tags) {
+  if (!tags) return '';
+  return tags.split(',').map(t => t.trim()).filter(Boolean)
+    .map(t => `<span>${escapeHtml(t)}</span>`).join('');
+}
 
 function html(strings, ...values) {
   return strings.reduce((out, str, i) => out + str + (i < values.length ? String(values[i] ?? '') : ''), '');
@@ -115,6 +155,120 @@ function siteFooter() {
   `;
 }
 
+// ── Public: Homepage ──────────────────────────────────────────────────────────
+
+async function homePage(env) {
+  let posts;
+  try {
+    const result = await env.DB.prepare(
+      `SELECT id, slug, title, subtitle, cover_url, tags, lang, read_time, created_at
+       FROM posts WHERE status = 'published' ORDER BY created_at DESC`
+    ).all();
+    posts = result.results || [];
+  } catch (e) {
+    return errorPage(500, 'Database Error', e.message);
+  }
+
+  const postCards = posts.length === 0
+    ? `<div class="empty-state">Nothing published yet.</div>`
+    : posts.map(post => {
+        const tagSpans = renderTags(post.tags);
+        const thumb = post.cover_url
+          ? `<img class="post-thumbnail" src="${escapeHtml(post.cover_url)}" alt="" loading="lazy">`
+          : '';
+        return html`
+        <li class="post-card">
+          <a href="/${escapeHtml(post.slug)}">
+            <div class="post-card-content">
+              ${tagSpans ? `<div class="post-tags">${tagSpans}</div>` : ''}
+              <h2 class="post-title">${escapeHtml(post.title)}</h2>
+              ${post.subtitle ? `<p class="post-subtitle">${escapeHtml(post.subtitle)}</p>` : ''}
+              <div class="post-meta">${formatDate(post.created_at)}${post.read_time ? ` &middot; ${post.read_time} MIN READ` : ''}</div>
+            </div>
+            ${thumb}
+          </a>
+        </li>`;
+      }).join('\n');
+
+  const page = html`
+${baseHead('Balla Botond — on technology, collapse, and what comes after', { canonical: SITE_URL })}
+${siteHeader()}
+<main>
+  <ul class="post-list">
+    ${postCards}
+  </ul>
+</main>
+${siteFooter()}
+</body>
+</html>`;
+
+  return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Public: Single Post ───────────────────────────────────────────────────────
+
+async function postPage(slug, env) {
+  let post, prev, next;
+  try {
+    post = await env.DB.prepare(
+      `SELECT * FROM posts WHERE slug = ? AND status = 'published'`
+    ).bind(slug).first();
+    if (!post) return errorPage(404, 'Post Not Found', 'This post does not exist or has not been published yet.');
+
+    await env.DB.prepare(`UPDATE posts SET views = views + 1 WHERE id = ?`).bind(post.id).run();
+
+    const allPosts = await env.DB.prepare(
+      `SELECT id, slug, title FROM posts WHERE status = 'published' ORDER BY created_at ASC`
+    ).all();
+    const list = allPosts.results || [];
+    const idx = list.findIndex(p => p.id === post.id);
+    prev = idx > 0 ? list[idx - 1] : null;
+    next = idx < list.length - 1 ? list[idx + 1] : null;
+  } catch (e) {
+    return errorPage(500, 'Database Error', e.message);
+  }
+
+  const tagSpans = renderTags(post.tags);
+  const cover = post.cover_url
+    ? `<img class="post-cover" src="${escapeHtml(post.cover_url)}" alt="${escapeHtml(post.title)}">`
+    : '';
+
+  const navLinks = (prev || next) ? html`
+  <nav class="post-nav">
+    <div>${prev ? `<a href="/${escapeHtml(prev.slug)}">&larr; ${escapeHtml(prev.title)}</a>` : ''}</div>
+    <div>${next ? `<a href="/${escapeHtml(next.slug)}">${escapeHtml(next.title)} &rarr;</a>` : ''}</div>
+  </nav>` : '';
+
+  const metaParts = [
+    formatDate(post.created_at),
+    post.read_time ? `${post.read_time} MIN READ` : null,
+  ].filter(Boolean).join(' &middot; ');
+
+  const postDesc = post.subtitle || excerpt(post.body_html);
+  const postUrl  = `${SITE_URL}/${post.slug}`;
+
+  const page = html`
+${baseHead(`${post.title} — ${SITE_NAME}`, { description: postDesc, canonical: postUrl })}
+${siteHeader()}
+<article>
+  <header class="post-header">
+    ${tagSpans ? `<div class="post-tags">${tagSpans}</div>` : ''}
+    <h1 class="post-title">${escapeHtml(post.title)}</h1>
+    ${post.subtitle ? `<p class="post-subtitle">${escapeHtml(post.subtitle)}</p>` : ''}
+    <div class="post-meta">${metaParts}</div>
+    <hr>
+  </header>
+  ${cover}
+  <div class="post-body">${post.body_html}</div>
+</article>
+${navLinks}
+${siteFooter()}
+</body>
+</html>`;
+
+  return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
 // ── Error Page ────────────────────────────────────────────────────────────────
 
 function errorPage(status, title, detail) {
@@ -122,6 +276,7 @@ function errorPage(status, title, detail) {
 ${baseHead(title + ' — Balla Botond', {})}
 ${siteHeader()}
 <div style="max-width:640px;margin:96px auto;padding:0 64px;text-align:center;">
+  <div style="font-family:'JetBrains Mono',monospace;font-size:10px;letter-spacing:0.2em;text-transform:uppercase;color:var(--rust);margin-bottom:16px;">Error ${status}</div>
   <h1 style="font-family:'Playfair Display',serif;font-size:36px;font-weight:700;margin-bottom:16px;">${escapeHtml(title)}</h1>
   <p style="font-family:'Cormorant Garamond',serif;font-size:18px;color:var(--ink-muted);margin-bottom:32px;">${escapeHtml(detail)}</p>
   <a href="/" class="btn">Go Home</a>
