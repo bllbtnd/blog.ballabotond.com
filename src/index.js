@@ -31,6 +31,8 @@ async function handleRequest(request, env) {
     if (method === 'GET'  && path === '/admin')                   return adminDashboard(env);
     if (method === 'GET'  && path === '/admin/new')               return editorPage(null, env);
     if (method === 'GET'  && path.startsWith('/admin/edit/'))     return editorPage(path.replace('/admin/edit/', ''), env);
+    if (method === 'POST' && path === '/admin/save')              return handleSave(request, env);
+    if (method === 'POST' && path.startsWith('/admin/delete/'))   return handleDelete(path.replace('/admin/delete/', ''), env);
     if (method === 'GET'  && path === '/admin/logout')            return handleLogout();
   }
 
@@ -269,6 +271,85 @@ ${siteFooter()}
 </html>`;
 
   return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Admin: Save Post ──────────────────────────────────────────────────────────
+
+async function handleSave(request, env) {
+  let form;
+  try {
+    form = await request.formData();
+  } catch (e) {
+    return errorPage(400, 'Bad Request', 'Could not parse form data.');
+  }
+
+  const id       = form.get('id') || null;
+  const title    = (form.get('title') || '').trim();
+  const subtitle = (form.get('subtitle') || '').trim();
+  const bodyHtml = form.get('body_html') || '';
+  const coverUrl = (form.get('cover_url') || '').trim();
+  const tags     = (form.get('tags') || '').trim();
+  const lang     = form.get('lang') === 'hu' ? 'hu' : 'en';
+  const status   = form.get('status') === 'published' ? 'published' : 'draft';
+  const readTime = calcReadTime(bodyHtml);
+
+  if (!title) return errorPage(400, 'Validation Error', 'Title is required.');
+
+  try {
+    if (id) {
+      const existing = await env.DB.prepare(`SELECT slug FROM posts WHERE id = ?`).bind(id).first();
+      if (!existing) return errorPage(404, 'Not Found', 'Post not found.');
+      let slug = existing.slug;
+      const baseSlug = slugify(title);
+      if (slugify(existing.slug) !== baseSlug) {
+        slug = await uniqueSlug(baseSlug, env, id);
+      }
+      await env.DB.prepare(`
+        UPDATE posts SET
+          title = ?, subtitle = ?, body_html = ?, cover_url = ?, tags = ?,
+          lang = ?, status = ?, read_time = ?, slug = ?,
+          updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).bind(title, subtitle || null, bodyHtml, coverUrl || null, tags || null,
+               lang, status, readTime, slug, id).run();
+    } else {
+      const baseSlug = slugify(title);
+      const slug = await uniqueSlug(baseSlug, env);
+      await env.DB.prepare(`
+        INSERT INTO posts (title, subtitle, body_html, cover_url, tags, lang, status, read_time, slug)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(title, subtitle || null, bodyHtml, coverUrl || null, tags || null,
+               lang, status, readTime, slug).run();
+    }
+  } catch (e) {
+    return errorPage(500, 'Database Error', e.message);
+  }
+
+  return Response.redirect(new URL(request.url).origin + '/admin', 302);
+}
+
+// ── Admin: Delete Post ────────────────────────────────────────────────────────
+
+async function handleDelete(id, env) {
+  try {
+    await env.DB.prepare(`DELETE FROM posts WHERE id = ?`).bind(id).run();
+  } catch (e) {
+    return errorPage(500, 'Database Error', e.message);
+  }
+  return new Response(null, { status: 302, headers: { Location: '/admin' } });
+}
+
+async function uniqueSlug(base, env, excludeId = null) {
+  let slug = base;
+  let i = 2;
+  while (true) {
+    const existing = await env.DB.prepare(
+      'SELECT id FROM posts WHERE slug = ?'
+    ).bind(slug).first();
+    if (!existing || (excludeId && existing.id === parseInt(excludeId))) break;
+    slug = base + '-' + i++;
+  }
+  return slug;
 }
 
 // ── Admin: Editor ─────────────────────────────────────────────────────────────
