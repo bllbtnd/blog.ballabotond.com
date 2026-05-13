@@ -17,11 +17,14 @@ async function handleRequest(request, env) {
   if (method === 'GET'  && path === '/admin/login') return loginPage(false);
   if (method === 'POST' && path === '/admin/login') return handleLogin(request, env);
 
+  // Media proxy
+  if (method === 'GET' && path.startsWith('/media/')) return serveMedia(path.slice(7), env);
+
   // Public routes
   if (method === 'GET' && path === '/') return homePage(env);
   if (method === 'GET' && path.startsWith('/')) {
     const slug = path.slice(1);
-    if (!slug.startsWith('admin')) return postPage(slug, env);
+    if (!slug.startsWith('admin') && !slug.startsWith('media')) return postPage(slug, env);
   }
 
   // Admin routes (protected)
@@ -32,6 +35,7 @@ async function handleRequest(request, env) {
     if (method === 'GET'  && path === '/admin/new')               return editorPage(null, env);
     if (method === 'GET'  && path.startsWith('/admin/edit/'))     return editorPage(path.replace('/admin/edit/', ''), env);
     if (method === 'POST' && path === '/admin/save')              return handleSave(request, env);
+    if (method === 'POST' && path === '/admin/upload')            return handleUpload(request, env);
     if (method === 'POST' && path.startsWith('/admin/delete/'))   return handleDelete(path.replace('/admin/delete/', ''), env);
     if (method === 'GET'  && path === '/admin/logout')            return handleLogout();
   }
@@ -273,6 +277,73 @@ ${siteFooter()}
   return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 }
 
+// ── Admin: Upload to R2 ───────────────────────────────────────────────────────
+
+async function handleUpload(request, env) {
+  let formData;
+  try {
+    formData = await request.formData();
+  } catch (e) {
+    return jsonError(400, 'Could not parse multipart form data.');
+  }
+
+  const file = formData.get('file');
+  if (!file || typeof file.arrayBuffer !== 'function') {
+    return jsonError(400, 'No file provided.');
+  }
+
+  const allowed = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/mp4'];
+  if (!allowed.includes(file.type)) {
+    return jsonError(400, 'File type not allowed. Allowed: JPEG, PNG, GIF, WebP, MP4.');
+  }
+
+  const MAX_SIZE = 50 * 1024 * 1024;
+  const buffer = await file.arrayBuffer();
+  if (buffer.byteLength > MAX_SIZE) {
+    return jsonError(400, 'File too large. Maximum size is 50MB.');
+  }
+
+  const ext = file.name ? file.name.split('.').pop().toLowerCase() : extFromMime(file.type);
+  const rand = Math.random().toString(36).slice(2, 6);
+  const key = `uploads/${Date.now()}-${rand}.${ext}`;
+
+  try {
+    await env.MEDIA_BUCKET.put(key, buffer, { httpMetadata: { contentType: file.type } });
+  } catch (e) {
+    return jsonError(500, 'R2 upload failed: ' + e.message);
+  }
+
+  return new Response(JSON.stringify({ url: `/media/${key}` }), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function extFromMime(mime) {
+  const map = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'video/mp4': 'mp4' };
+  return map[mime] || 'bin';
+}
+
+async function serveMedia(key, env) {
+  if (!key) return new Response('Not found', { status: 404 });
+  try {
+    const object = await env.MEDIA_BUCKET.get(key);
+    if (!object) return new Response('Not found', { status: 404 });
+    const headers = new Headers();
+    headers.set('Content-Type', object.httpMetadata?.contentType || 'application/octet-stream');
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+    return new Response(object.body, { headers });
+  } catch (e) {
+    return new Response('Error fetching media', { status: 500 });
+  }
+}
+
+function jsonError(status, message) {
+  return new Response(JSON.stringify({ error: message }), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
 // ── Admin: Save Post ──────────────────────────────────────────────────────────
 
 async function handleSave(request, env) {
@@ -373,6 +444,9 @@ async function editorPage(id, env) {
       <button type="submit" class="btn btn-danger">Delete Post</button>
     </form>` : '';
 
+  const coverPreviewStyle = (post && post.cover_url) ? '' : 'display:none;';
+  const coverPreviewSrc   = (post && post.cover_url) ? escapeHtml(post.cover_url) : '';
+
   const trixExtra = html`
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/trix@1.3.1/dist/trix.css">
   <script src="https://cdn.jsdelivr.net/npm/trix@1.3.1/dist/trix.js"></script>`;
@@ -385,6 +459,7 @@ ${baseHead(pageTitle + ' — Admin', { extra: trixExtra })}
     <div class="editor-panel">
       <form method="POST" action="/admin/save" id="post-form">
         ${isEdit ? `<input type="hidden" name="id" value="${post.id}">` : ''}
+        <input type="hidden" name="cover_url" id="cover_url" value="${isEdit && post.cover_url ? escapeHtml(post.cover_url) : ''}">
         <input type="text" name="title" id="title" class="input-title" placeholder="Post title"
           value="${isEdit ? escapeHtml(post.title) : ''}" autocomplete="off" required>
         <input type="text" name="subtitle" id="subtitle" class="input-subtitle" placeholder="Subtitle (optional)"
@@ -401,6 +476,14 @@ ${baseHead(pageTitle + ' — Admin', { extra: trixExtra })}
               <option value="en" ${(!isEdit || post.lang === 'en') ? 'selected' : ''}>English</option>
               <option value="hu" ${(isEdit && post.lang === 'hu') ? 'selected' : ''}>Hungarian</option>
             </select>
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label">Cover image</label>
+          <div class="cover-upload-area" onclick="document.getElementById('cover-file').click()">
+            <input type="file" id="cover-file" accept="image/jpeg,image/png,image/gif,image/webp" style="display:none;">
+            <span class="cover-upload-label" id="cover-label">${isEdit && post.cover_url ? 'Change cover image' : 'Click to upload cover image'}</span>
+            <img id="cover-preview" class="cover-preview" src="${coverPreviewSrc}" alt="" style="${coverPreviewStyle}">
           </div>
         </div>
         <div class="field-group">
