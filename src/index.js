@@ -20,6 +20,10 @@ async function handleRequest(request, env) {
   // Media proxy
   if (method === 'GET' && path.startsWith('/media/')) return serveMedia(path.slice(7), env);
 
+  // SEO
+  if (method === 'GET' && path === '/sitemap.xml') return sitemapXml(env);
+  if (method === 'GET' && path === '/robots.txt')  return robotsTxt();
+
   // Public routes
   if (method === 'GET' && path === '/') return homePage(env);
   if (method === 'GET' && path.startsWith('/')) {
@@ -130,9 +134,10 @@ const SITE_NAME   = 'Balla Botond';
 const SITE_DESC   = 'On technology, collapse, and what comes after — long-form philosophical and technical writing by Balla Botond.';
 const SITE_AUTHOR = 'Balla Botond';
 
-function baseHead(title, { description = SITE_DESC, canonical = SITE_URL } = {}) {
+function baseHead(title, { description = SITE_DESC, canonical = SITE_URL, ogType = 'website', ogImage = '', lang = 'en', extra = '', jsonLd = '' } = {}) {
+  const ogImg = ogImage || `${SITE_URL}/favicon.svg`;
   return html`<!DOCTYPE html>
-<html lang="en">
+<html lang="${escapeHtml(lang)}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -140,7 +145,25 @@ function baseHead(title, { description = SITE_DESC, canonical = SITE_URL } = {})
   <meta name="description" content="${escapeHtml(description)}">
   <meta name="author" content="${escapeHtml(SITE_AUTHOR)}">
   <link rel="canonical" href="${escapeHtml(canonical)}">
+
+  <!-- Open Graph -->
+  <meta property="og:site_name" content="${escapeHtml(SITE_NAME)}">
+  <meta property="og:type" content="${escapeHtml(ogType)}">
+  <meta property="og:title" content="${escapeHtml(title)}">
+  <meta property="og:description" content="${escapeHtml(description)}">
+  <meta property="og:url" content="${escapeHtml(canonical)}">
+  <meta property="og:image" content="${escapeHtml(ogImg)}">
+  <meta property="og:locale" content="${lang === 'hu' ? 'hu_HU' : 'en_US'}">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="${escapeHtml(title)}">
+  <meta name="twitter:description" content="${escapeHtml(description)}">
+  <meta name="twitter:image" content="${escapeHtml(ogImg)}">
+
   <link rel="stylesheet" href="/static/style.css">
+  ${extra}
+  ${jsonLd ? `<script type="application/ld+json">${jsonLd}</script>` : ''}
 </head>
 <body>`;
 }
@@ -199,7 +222,18 @@ async function homePage(env) {
       }).join('\n');
 
   const page = html`
-${baseHead('Balla Botond — on technology, collapse, and what comes after', { canonical: SITE_URL })}
+${baseHead('Balla Botond — on technology, collapse, and what comes after', {
+  description: SITE_DESC,
+  canonical: SITE_URL,
+  jsonLd: JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Blog',
+    name: SITE_NAME,
+    description: SITE_DESC,
+    url: SITE_URL,
+    author: { '@type': 'Person', name: SITE_AUTHOR, url: 'https://ballabotond.com' },
+  }),
+})}
 ${siteHeader()}
 <main>
   <ul class="post-list">
@@ -254,9 +288,34 @@ async function postPage(slug, env) {
 
   const postDesc = post.subtitle || excerpt(post.body_html);
   const postUrl  = `${SITE_URL}/${post.slug}`;
+  const postImg  = post.cover_url
+    ? (post.cover_url.startsWith('/') ? SITE_URL + post.cover_url : post.cover_url)
+    : '';
+
+  const articleJsonLd = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'BlogPosting',
+    headline: post.title,
+    description: postDesc,
+    url: postUrl,
+    datePublished: post.created_at,
+    dateModified: post.updated_at,
+    author: { '@type': 'Person', name: SITE_AUTHOR, url: 'https://ballabotond.com' },
+    publisher: { '@type': 'Person', name: SITE_AUTHOR, url: SITE_URL },
+    inLanguage: post.lang === 'hu' ? 'hu-HU' : 'en-US',
+    ...(postImg ? { image: postImg } : {}),
+    ...(post.tags ? { keywords: post.tags } : {}),
+  });
 
   const page = html`
-${baseHead(`${post.title} — ${SITE_NAME}`, { description: postDesc, canonical: postUrl })}
+${baseHead(`${post.title} — ${SITE_NAME}`, {
+  description: postDesc,
+  canonical: postUrl,
+  ogType: 'article',
+  ogImage: postImg,
+  lang: post.lang || 'en',
+  jsonLd: articleJsonLd,
+})}
 ${siteHeader()}
 <article>
   <header class="post-header">
@@ -335,6 +394,59 @@ async function serveMedia(key, env) {
   } catch (e) {
     return new Response('Error fetching media', { status: 500 });
   }
+}
+
+// ── SEO: sitemap + robots ─────────────────────────────────────────────────────
+
+async function sitemapXml(env) {
+  let posts;
+  try {
+    const result = await env.DB.prepare(
+      `SELECT slug, updated_at FROM posts WHERE status = 'published' ORDER BY created_at DESC`
+    ).all();
+    posts = result.results || [];
+  } catch (e) {
+    return new Response('<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></urlset>', {
+      headers: { 'Content-Type': 'application/xml' },
+    });
+  }
+
+  const postEntries = posts.map(p => {
+    const lastmod = p.updated_at ? p.updated_at.slice(0, 10) : '';
+    return `  <url>
+    <loc>${SITE_URL}/${escapeXml(p.slug)}</loc>
+    ${lastmod ? `<lastmod>${lastmod}</lastmod>` : ''}
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>`;
+  }).join('\n');
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${SITE_URL}/</loc>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+${postEntries}
+</urlset>`;
+
+  return new Response(xml, {
+    headers: { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
+  });
+}
+
+function robotsTxt() {
+  const body = `User-agent: *\nAllow: /\nDisallow: /admin\n\nSitemap: ${SITE_URL}/sitemap.xml`;
+  return new Response(body, {
+    headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=86400' },
+  });
+}
+
+function escapeXml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
 }
 
 function jsonError(status, message) {
