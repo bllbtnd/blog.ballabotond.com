@@ -1,0 +1,22 @@
+name = "blog-ballabotond"
+main = "src/index.js"
+compatibility_date = "2024-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "blog-db"
+database_id = "fc6caf3c-ea2b-4b0e-a11b-857f8580ba96"
+
+[[r2_buckets]]
+binding = "MEDIA_BUCKET"
+bucket_name = "blog-media"
+
+[vars]
+ENVIRONMENT = "production"
+
+# Set admin password via: wrangler secret put ADMIN_PASSWORD
+# Do NOT hardcode the password here
+
+[[routes]]
+pattern = "blog.ballabotond.com/*"
+zone_name = "ballabotond.com"
