@@ -28,7 +28,7 @@ async function handleRequest(request, env) {
   if (path.startsWith('/admin')) {
     const authError = checkAuth(request);
     if (authError) return authError;
-    if (method === 'GET' && path === '/admin')        return errorPage(200, 'Admin', 'Dashboard coming soon.');
+    if (method === 'GET' && path === '/admin')        return adminDashboard(env);
     if (method === 'GET' && path === '/admin/logout') return handleLogout();
   }
 
@@ -267,6 +267,86 @@ ${siteFooter()}
 </html>`;
 
   return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Admin: Dashboard ──────────────────────────────────────────────────────────
+
+async function adminDashboard(env) {
+  let posts;
+  try {
+    const result = await env.DB.prepare(
+      `SELECT id, slug, title, status, read_time, views, updated_at FROM posts ORDER BY updated_at DESC`
+    ).all();
+    posts = result.results || [];
+  } catch (e) {
+    return errorPage(500, 'Database Error', e.message);
+  }
+
+  const rows = posts.length === 0
+    ? `<tr><td colspan="5" style="text-align:center;padding:32px;font-family:'Cormorant Garamond',serif;font-style:italic;color:var(--ink-light);">No posts yet. <a href="/admin/new" style="color:var(--rust);">Create your first post.</a></td></tr>`
+    : posts.map(p => html`
+      <tr>
+        <td><div class="post-table-title">${escapeHtml(p.title)}</div><div class="table-meta" style="margin-top:4px;">${escapeHtml(p.slug)}</div></td>
+        <td><span class="status-badge status-${escapeHtml(p.status)}">${escapeHtml(p.status)}</span></td>
+        <td class="table-meta">${formatDate(p.updated_at)}</td>
+        <td class="table-meta">${p.read_time ? p.read_time + ' min' : '—'}</td>
+        <td class="table-meta">${p.views ? Number(p.views).toLocaleString('en-US') : '0'}</td>
+        <td>
+          <div class="table-actions">
+            <a href="/admin/edit/${p.id}" class="btn" style="font-size:9px;padding:6px 12px;">Edit</a>
+            <form method="POST" action="/admin/delete/${p.id}" style="display:inline;" onsubmit="return confirm('Delete this post?')">
+              <button type="submit" class="btn btn-danger" style="font-size:9px;padding:6px 12px;">Delete</button>
+            </form>
+          </div>
+        </td>
+      </tr>`).join('\n');
+
+  const page = html`
+${baseHead('Admin — Balla Botond', {})}
+<div class="admin-layout">
+  ${adminHeader()}
+  <div class="admin-content">
+    <div class="admin-toolbar">
+      <h1 class="admin-title">Posts</h1>
+      <a href="/admin/new" class="btn btn-rust">+ New Post</a>
+    </div>
+    <table class="posts-table">
+      <thead>
+        <tr>
+          <th>Title</th>
+          <th>Status</th>
+          <th>Updated</th>
+          <th>Read time</th>
+          <th>Views</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>`;
+
+  return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+}
+
+// ── Admin Header ──────────────────────────────────────────────────────────────
+
+function adminHeader() {
+  return html`
+  <header class="admin-header">
+    <div class="admin-header-left">
+      <span class="admin-site-name">Balla Botond</span>
+      <span class="admin-badge">Admin</span>
+    </div>
+    <nav class="admin-nav">
+      <a href="/admin">Posts</a>
+      <a href="/admin/new">New Post</a>
+      <a href="/" target="_blank">View Blog</a>
+      <a href="/admin/logout">Logout</a>
+    </nav>
+  </header>`;
 }
 
 // ── Error Page ────────────────────────────────────────────────────────────────
