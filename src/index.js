@@ -32,7 +32,7 @@ async function handleRequest(request, env) {
   if (method === 'GET' && path === '/') return homePage(env);
   if (method === 'GET' && path.startsWith('/')) {
     const slug = path.slice(1);
-    if (!slug.startsWith('admin') && !slug.startsWith('media')) return postPage(slug, env);
+    if (!slug.startsWith('admin') && !slug.startsWith('media')) return postPage(slug, env, request);
   }
 
   // Admin routes (protected)
@@ -275,15 +275,13 @@ ${siteFooter()}
 
 // ── Public: Single Post ───────────────────────────────────────────────────────
 
-async function postPage(slug, env) {
+async function postPage(slug, env, request) {
   let post, prev, next;
   try {
     post = await env.DB.prepare(
       `SELECT * FROM posts WHERE slug = ? AND status = 'published'`
     ).bind(slug).first();
     if (!post) return errorPage(404, 'Post Not Found', 'This post does not exist or has not been published yet.');
-
-    await env.DB.prepare(`UPDATE posts SET views = views + 1 WHERE id = ?`).bind(post.id).run();
 
     const allPosts = await env.DB.prepare(
       `SELECT id, slug, title FROM posts WHERE status = 'published' ORDER BY created_at ASC`
@@ -294,6 +292,21 @@ async function postPage(slug, env) {
     next = idx < list.length - 1 ? list[idx + 1] : null;
   } catch (e) {
     return errorPage(500, 'Database Error', e.message);
+  }
+
+  // Deduplicate views via a cookie — only count once per browser per post
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const viewedCookie = cookieHeader.split(';').map(c => c.trim()).find(c => c.startsWith('viewed='));
+  const viewedIds = viewedCookie
+    ? viewedCookie.slice('viewed='.length).split(',').filter(Boolean)
+    : [];
+  const postIdStr = String(post.id);
+  const alreadyViewed = viewedIds.includes(postIdStr);
+
+  if (!alreadyViewed) {
+    await env.DB.prepare(`UPDATE posts SET views = views + 1 WHERE id = ?`).bind(post.id).run();
+    viewedIds.push(postIdStr);
+    if (viewedIds.length > 200) viewedIds.splice(0, viewedIds.length - 200);
   }
 
   const tagSpans = renderTags(post.tags);
@@ -307,9 +320,11 @@ async function postPage(slug, env) {
     <div>${next ? `<a href="/${escapeHtml(next.slug)}">${escapeHtml(next.title)} &rarr;</a>` : ''}</div>
   </nav>` : '';
 
+  const views = (post.views || 0) + (alreadyViewed ? 0 : 1);
   const metaParts = [
     formatDate(post.created_at),
     post.read_time ? `${post.read_time} MIN READ` : null,
+    `${views.toLocaleString('en-US')} ${views === 1 ? 'VIEW' : 'VIEWS'}`,
   ].filter(Boolean).join(' &middot; ');
 
   const postDesc = post.subtitle || excerpt(post.body_html);
@@ -359,7 +374,11 @@ ${siteFooter()}
 </body>
 </html>`;
 
-  return new Response(page, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8' });
+  if (!alreadyViewed) {
+    headers.append('Set-Cookie', `viewed=${viewedIds.join(',')}; Path=/; Max-Age=2592000; SameSite=Lax`);
+  }
+  return new Response(page, { headers });
 }
 
 // ── Admin: Upload to R2 ───────────────────────────────────────────────────────
