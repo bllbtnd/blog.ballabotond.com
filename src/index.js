@@ -23,6 +23,7 @@ async function handleRequest(request, env) {
   // Static assets
   if (method === 'GET' && path === '/static/style.css') return serveCSS(env);
   if (method === 'GET' && path === '/static/editor.js')  return serveEditorJS(env);
+  if (method === 'GET' && path === '/favicon.svg')       return serveFavicon();
 
   // SEO
   if (method === 'GET' && path === '/sitemap.xml') return sitemapXml(env);
@@ -88,6 +89,15 @@ function handleLogout() {
 }
 
 // ── Static files ──────────────────────────────────────────────────────────────
+
+function serveFavicon() {
+  return new Response(FAVICON_SVG, {
+    headers: {
+      'Content-Type': 'image/svg+xml',
+      'Cache-Control': 'public, max-age=604800',
+    },
+  });
+}
 
 async function serveCSS() {
   const css = await fetchStaticFile('style.css');
@@ -1863,3 +1873,17 @@ const EDITOR_JS_CONTENT = `/* Admin editor — R2 upload, live preview, form han
   }
 
 })();`;
+
+// ── Favicon SVG ───────────────────────────────────────────────────────────────
+const FAVICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- Dark background -->
+  <rect width="32" height="32" rx="5" fill="#1A1714"/>
+  <!-- Outer eye shape (two arcs forming a lens) -->
+  <path d="M 4 16 Q 16 4 28 16 Q 16 28 4 16 Z" fill="none" stroke="#B89A5A" stroke-width="1.5"/>
+  <!-- Iris ring -->
+  <circle cx="16" cy="16" r="5" fill="none" stroke="#B89A5A" stroke-width="1.5"/>
+  <!-- Pupil -->
+  <circle cx="16" cy="16" r="2" fill="#8B3A2A"/>
+  <!-- Subtle highlight -->
+  <circle cx="18" cy="14" r="0.75" fill="#B89A5A" opacity="0.6"/>
+</svg>`;
